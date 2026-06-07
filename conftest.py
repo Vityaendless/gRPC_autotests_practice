@@ -1,0 +1,27 @@
+import sys
+import os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "generated"))
+
+import grpc
+import pytest
+import time
+
+from generated import grpcbin_pb2_grpc
+
+
+@pytest.fixture(scope="session")
+def stub():
+    channel = grpc.secure_channel(
+        "grpcb.in:9001",
+        grpc.ssl_channel_credentials()
+    )
+    return grpcbin_pb2_grpc.GRPCBinStub(channel)
+
+
+@pytest.fixture(autouse=True)
+def response_time():
+    e_t = 2
+    start = time.time()
+    yield
+    elapsed = time.time() - start
+    assert elapsed < e_t, f"Response time {elapsed:.2f}s exceeded {e_t}s"
