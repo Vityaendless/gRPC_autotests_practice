@@ -1,11 +1,13 @@
 import sys
 import os
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "generated"))
 
 import grpc
 import pytest
 import time
 
+from additional.client import GRPCBinClient
 from generated import grpcbin_pb2_grpc
 
 
@@ -16,6 +18,11 @@ def stub():
         grpc.ssl_channel_credentials()
     )
     return grpcbin_pb2_grpc.GRPCBinStub(channel)
+
+
+@pytest.fixture(scope="session")
+def client(stub):
+    return GRPCBinClient(stub)
 
 
 @pytest.fixture(autouse=True)
