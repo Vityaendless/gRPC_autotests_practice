@@ -1,5 +1,5 @@
+import grpc
 import pytest
-import struct
 
 from generated import grpcbin_pb2
 
@@ -198,3 +198,125 @@ class TestDummyUnary:
         assert list(response.f_enums) == [grpcbin_pb2.DummyMessage.ENUM_0, grpcbin_pb2.DummyMessage.ENUM_2]
         assert list(response.f_subs) == [grpcbin_pb2.DummyMessage.Sub(f_string="a"),
                                          grpcbin_pb2.DummyMessage.Sub(f_string="b")]
+
+
+class TestSpecificError:
+    @pytest.mark.parametrize("code, expected_status", [
+        (1, grpc.StatusCode.CANCELLED),
+        (2, grpc.StatusCode.UNKNOWN),
+        (3, grpc.StatusCode.INVALID_ARGUMENT),
+        (4, grpc.StatusCode.DEADLINE_EXCEEDED),
+        (5, grpc.StatusCode.NOT_FOUND),
+        (6, grpc.StatusCode.ALREADY_EXISTS),
+        (7, grpc.StatusCode.PERMISSION_DENIED),
+        (8, grpc.StatusCode.RESOURCE_EXHAUSTED),
+        (13, grpc.StatusCode.INTERNAL),
+        (16, grpc.StatusCode.UNAUTHENTICATED),
+    ])
+    def test_returns_specific_error_code(self, client, code, expected_status):
+        with pytest.raises(grpc.RpcError) as exc_info:
+            client.specific_error(code=code, reason="test reason")
+        error = exc_info.value
+        assert error.code() == expected_status
+        assert error.details() == "test reason"
+        client.data.assert_trailer_metadata(error)
+
+    def test_returns_specific_reason(self, client):
+        with pytest.raises(grpc.RpcError) as exc_info:
+            client.specific_error(code=5, reason="my custom reason")
+        error = exc_info.value
+        assert error.code() == grpc.StatusCode.NOT_FOUND
+        assert error.details() == "my custom reason"
+        client.data.assert_trailer_metadata(error)
+
+    def test_code_zero_returns_ok(self, client):
+        response, call = client.specific_error(code=0, reason="")
+        client.data.assert_trailer_metadata(call)
+        assert response == grpcbin_pb2.EmptyMessage()
+
+    def test_invalid_code_returns_unknown_status(self, client):
+        with pytest.raises(grpc.RpcError) as exc_info:
+            client.specific_error(code=999, reason="test error")
+        error = exc_info.value
+        assert error.code() == grpc.StatusCode.UNKNOWN
+        assert error.details() == "test error"
+        client.data.assert_trailer_metadata(error)
+
+    def test_empty_reason_is_accepted(self, client):
+        with pytest.raises(grpc.RpcError) as exc_info:
+            client.specific_error(code=5, reason="")
+        error = exc_info.value
+        assert error.code() == grpc.StatusCode.NOT_FOUND
+        assert error.details() == "NotFound"
+        client.data.assert_trailer_metadata(error)
+
+
+class TestRandomError:
+    @pytest.mark.parametrize("_", range(10))
+    def test_always_returns_error(self, client, _):
+        with pytest.raises(grpc.RpcError) as exc_info:
+            client.random_error()
+        assert exc_info.value.code() != grpc.StatusCode.OK
+        client.data.assert_trailer_metadata(exc_info.value)
+
+    @pytest.mark.parametrize("_", range(10))
+    def test_returns_valid_grpc_code(self, client, _):
+        valid_codes = set(grpc.StatusCode)
+        with pytest.raises(grpc.RpcError) as exc_info:
+            client.random_error()
+        assert exc_info.value.code() in valid_codes
+
+
+class TestHeadersUnary:
+    def test_default_headers_present(self, client):
+        response, call = client.headers_unary()
+        client.data.assert_trailer_metadata(call)
+        assert "content-type" in response.Metadata
+        assert "user-agent" in response.Metadata
+
+    def test_custom_header_is_reflected(self, client):
+        metadata = [("x-custom-header", "hello")]
+        response, call = client.headers_unary(metadata=metadata)
+        client.data.assert_trailer_metadata(call)
+        assert "x-custom-header" in response.Metadata
+        assert "hello" in response.Metadata["x-custom-header"].values
+
+    def test_multiple_custom_headers_are_reflected(self, client):
+        metadata = [("x-header-one", "value1"), ("x-header-two", "value2")]
+        response, call = client.headers_unary(metadata=metadata)
+        client.data.assert_trailer_metadata(call)
+        assert "x-header-one" in response.Metadata
+        assert "x-header-two" in response.Metadata
+        assert "value1" in response.Metadata["x-header-one"].values
+        assert "value2" in response.Metadata["x-header-two"].values
+
+    def test_empty_header_value_is_reflected(self, client):
+        metadata = [("x-custom-header", "")]
+        response, call = client.headers_unary(metadata=metadata)
+        client.data.assert_trailer_metadata(call)
+        assert "x-custom-header" in response.Metadata
+        assert "" in response.Metadata["x-custom-header"].values
+
+    def test_special_chars_in_value_are_reflected(self, client):
+        metadata = [("x-custom-header", "!@#$%")]
+        response, call = client.headers_unary(metadata=metadata)
+        client.data.assert_trailer_metadata(call)
+        assert "x-custom-header" in response.Metadata
+        assert "!@#$%" in response.Metadata["x-custom-header"].values
+
+    def test_empty_key_raises_client_error(self, client):
+        with pytest.raises(grpc.RpcError) as exc_info:
+            client.headers_unary(metadata=[("", "hello")])
+        assert exc_info.value.code() == grpc.StatusCode.INTERNAL
+        assert "invalid metadata" in exc_info.value.details().lower()
+
+
+class TestNoResponseUnary:
+    def test_always_returns_internal_error(self, client):
+        with pytest.raises(grpc.RpcError) as exc_info:
+            client.no_response_unary()
+        error = exc_info.value
+        assert error.code() == grpc.StatusCode.INTERNAL
+        assert "marshal" in error.details().lower()
+        client.data.assert_trailer_metadata(error)
+

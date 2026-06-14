@@ -15,3 +15,15 @@ class GRPCBinClient:
 
     def dummy_unary(self, **kwargs):
         return self.stub.DummyUnary.with_call(grpcbin_pb2.DummyMessage(**kwargs))
+
+    def specific_error(self, code, reason):
+        return self.stub.SpecificError.with_call(grpcbin_pb2.SpecificErrorRequest(code=code, reason=reason))
+
+    def random_error(self):
+        return self.stub.RandomError.with_call(grpcbin_pb2.EmptyMessage())
+
+    def headers_unary(self, metadata=None):
+        return self.stub.HeadersUnary.with_call(grpcbin_pb2.EmptyMessage(), metadata=metadata)
+
+    def no_response_unary(self):
+        return self.stub.NoResponseUnary.with_call(grpcbin_pb2.EmptyMessage())
