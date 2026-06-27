@@ -1,5 +1,6 @@
 import grpc
 import pytest
+import threading
 
 from generated import grpcbin_pb2
 
@@ -265,6 +266,7 @@ class TestRandomError:
         with pytest.raises(grpc.RpcError) as exc_info:
             client.random_error()
         assert exc_info.value.code() in valid_codes
+        client.data.assert_trailer_metadata(exc_info.value)
 
 
 class TestHeadersUnary:
@@ -320,3 +322,176 @@ class TestNoResponseUnary:
         assert "marshal" in error.details().lower()
         client.data.assert_trailer_metadata(error)
 
+
+@pytest.mark.slow_response(15)
+class TestDummyServerStream:
+    def test_stream_completes_with_ten_messages_and_echoes_fields(self, client):
+        message = grpcbin_pb2.DummyMessage(f_string="hello", f_int32=42)
+        call = client.dummy_server_stream(message)
+        responses = list(call)
+        assert len(responses) == 10
+        assert call.code() == grpc.StatusCode.OK
+        client.data.assert_trailer_metadata(call)
+        for response in responses:
+            assert response.f_string == "hello"
+            assert response.f_int32 == 42
+
+    def test_all_messages_are_identical(self, client):
+        message = grpcbin_pb2.DummyMessage(f_bool=False)
+        call = client.dummy_server_stream(message)
+        responses = list(call)
+        assert call.code() == grpc.StatusCode.OK
+        client.data.assert_trailer_metadata(call)
+        first = responses[0]
+        for response in responses[1:]:
+            assert response == first
+
+    def test_client_can_cancel_stream_early(self, client):
+        message = grpcbin_pb2.DummyMessage(f_strings=["hello", "hello2"])
+        call = client.dummy_server_stream(message)
+        received = []
+        for response in call:
+            received.append(response)
+            if len(received) == 3:
+                call.cancel()
+                break
+        assert len(received) == 3
+
+    def test_empty_message_still_streams(self, client):
+        message = grpcbin_pb2.DummyMessage()
+        call = client.dummy_server_stream(message)
+        responses = list(call)
+        assert len(responses) == 10
+        assert call.code() == grpc.StatusCode.OK
+        client.data.assert_trailer_metadata(call)
+        client.data.assert_default_fields(responses[0])
+
+    def test_two_concurrent_streams_work_independently(self, client):
+        results = {}
+
+        def run_stream(key, f_string_value):
+            message = grpcbin_pb2.DummyMessage(f_string=f_string_value)
+            call = client.dummy_server_stream(message)
+            results[key] = list(call)
+
+        thread1 = threading.Thread(target=run_stream, args=("first", "hello1"))
+        thread2 = threading.Thread(target=run_stream, args=("second", "hello2"))
+
+        thread1.start()
+        thread2.start()
+        thread1.join(timeout=15)
+        thread2.join(timeout=15)
+
+        assert len(results["first"]) == 10
+        assert len(results["second"]) == 10
+        assert all(r.f_string == "hello1" for r in results["first"])
+        assert all(r.f_string == "hello2" for r in results["second"])
+
+    def test_can_start_new_stream_after_cancelling_previous(self, client):
+        message1 = grpcbin_pb2.DummyMessage(f_string="hello1")
+        call1 = client.dummy_server_stream(message1)
+        for i, response in enumerate(call1):
+            if i == 2:
+                call1.cancel()
+                break
+
+        message2 = grpcbin_pb2.DummyMessage(f_string="hello2")
+        call2 = client.dummy_server_stream(message2)
+        responses2 = list(call2)
+        assert len(responses2) == 10
+        assert call2.code() == grpc.StatusCode.OK
+        assert responses2[0].f_string == "hello2"
+        client.data.assert_trailer_metadata(call2)
+
+
+class TestDummyClientStream:
+    def test_always_returns_internal_error(self, client):
+        messages = [grpcbin_pb2.DummyMessage(f_string="hello")]
+        with pytest.raises(grpc.RpcError) as exc_info:
+            list(client.dummy_client_stream(iter(messages)))
+        error = exc_info.value
+        assert error.code() == grpc.StatusCode.INTERNAL
+        assert "marshal" in error.details().lower()
+
+    def test_returns_internal_error_with_multiple_messages(self, client):
+        messages = [
+            grpcbin_pb2.DummyMessage(f_string="hello1"),
+            grpcbin_pb2.DummyMessage(f_string="hello2"),
+            grpcbin_pb2.DummyMessage(f_string="hello3"),
+        ]
+        with pytest.raises(grpc.RpcError) as exc_info:
+            list(client.dummy_client_stream(iter(messages)))
+        assert exc_info.value.code() == grpc.StatusCode.INTERNAL
+        assert "marshal" in exc_info.value.details().lower()
+
+    def test_returns_internal_error_with_no_messages(self, client):
+        with pytest.raises(grpc.RpcError) as exc_info:
+            list(client.dummy_client_stream(iter([])))
+        assert exc_info.value.code() == grpc.StatusCode.INTERNAL
+        assert "marshal" in exc_info.value.details().lower()
+
+
+class TestDummyBidirectionalStream:
+    def test_echo_one_to_one_in_order(self, client):
+        sent_values = ["hello1", "hello2", "hello3"]
+        messages = [grpcbin_pb2.DummyMessage(f_string=v) for v in sent_values]
+        call = client.dummy_bidirectional_stream(iter(messages))
+        responses = list(call)
+        received_values = [r.f_string for r in responses]
+        assert received_values == sent_values
+        assert call.code() == grpc.StatusCode.OK
+        client.data.assert_trailer_metadata(call)
+
+    def test_empty_stream_returns_no_responses(self, client):
+        call = client.dummy_bidirectional_stream(iter([]))
+        responses = list(call)
+        assert len(responses) == 0
+        assert call.code() == grpc.StatusCode.OK
+        client.data.assert_trailer_metadata(call)
+
+    def test_single_message_echo(self, client):
+        messages = [grpcbin_pb2.DummyMessage(f_string="hello", f_int32=42)]
+        call = client.dummy_bidirectional_stream(iter(messages))
+        responses = list(call)
+        assert len(responses) == 1
+        assert responses[0].f_string == "hello"
+        assert responses[0].f_int32 == 42
+        assert call.code() == grpc.StatusCode.OK
+        client.data.assert_trailer_metadata(call)
+
+    def test_large_number_of_messages_no_hidden_limit(self, client):
+        sent_values = [f"msg{i}" for i in range(20)]
+        messages = [grpcbin_pb2.DummyMessage(f_string=v) for v in sent_values]
+        call = client.dummy_bidirectional_stream(iter(messages))
+        responses = list(call)
+        received_values = [r.f_string for r in responses]
+        assert received_values == sent_values
+        assert call.code() == grpc.StatusCode.OK
+        client.data.assert_trailer_metadata(call)
+
+    def test_echo_multiple_fields(self, client):
+        messages = [grpcbin_pb2.DummyMessage(f_string="test", f_bool=True, f_int64=999)]
+        call = client.dummy_bidirectional_stream(iter(messages))
+        responses = list(call)
+        assert responses[0].f_string == "test"
+        assert responses[0].f_bool == True
+        assert responses[0].f_int64 == 999
+        assert call.code() == grpc.StatusCode.OK
+        client.data.assert_trailer_metadata(call)
+
+    def test_two_sequential_independent_streams(self, client):
+        messages1 = [grpcbin_pb2.DummyMessage(f_string="stream1")]
+        call1 = client.dummy_bidirectional_stream(iter(messages1))
+        responses1 = list(call1)
+        assert len(responses1) == 1
+        assert responses1[0].f_string == "stream1"
+        assert call1.code() == grpc.StatusCode.OK
+        client.data.assert_trailer_metadata(call1)
+
+        messages2 = [grpcbin_pb2.DummyMessage(f_string="stream2")]
+        call2 = client.dummy_bidirectional_stream(iter(messages2))
+        responses2 = list(call2)
+        assert len(responses2) == 1
+        assert responses2[0].f_string == "stream2"
+        assert call2.code() == grpc.StatusCode.OK
+        client.data.assert_trailer_metadata(call2)

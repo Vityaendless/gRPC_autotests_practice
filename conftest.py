@@ -25,9 +25,14 @@ def client(stub):
     return GRPCBinClient(stub)
 
 
+def pytest_configure(config):
+    config.addinivalue_line("markers", "slow_response(seconds): allow longer response time for streaming tests")
+
+
 @pytest.fixture(autouse=True)
-def response_time():
-    e_t = 2
+def response_time(request):
+    marker = request.node.get_closest_marker("slow_response")
+    e_t = marker.args[0] if marker else 2
     start = time.time()
     yield
     elapsed = time.time() - start

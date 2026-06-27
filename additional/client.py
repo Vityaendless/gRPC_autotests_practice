@@ -27,3 +27,12 @@ class GRPCBinClient:
 
     def no_response_unary(self):
         return self.stub.NoResponseUnary.with_call(grpcbin_pb2.EmptyMessage())
+
+    def dummy_server_stream(self, message):
+        return self.stub.DummyServerStream(message)
+
+    def dummy_client_stream(self, message_iterator):
+        return self.stub.DummyClientStream(message_iterator)
+
+    def dummy_bidirectional_stream(self, message_iterator):
+        return self.stub.DummyBidirectionalStreamStream(message_iterator)
